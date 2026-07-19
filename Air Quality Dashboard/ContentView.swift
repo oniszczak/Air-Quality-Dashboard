@@ -109,17 +109,23 @@ struct SensorTile: View {
 
             Spacer(minLength: 0)
 
-            HStack(spacing: 12) {
+            HStack(spacing: 8) {
                 if let temperature = sensor.temperature {
-                    Label(temperature.formatted(.number.precision(.fractionLength(1))) + "°",
-                          systemImage: "thermometer.medium")
+                    HStack(spacing: 2) {
+                        Image(systemName: "thermometer.medium")
+                        Text(temperature.formatted(.number.precision(.fractionLength(1))) + "°")
+                    }
                 }
                 if let humidity = sensor.humidity {
-                    Label(humidity.formatted(.number.precision(.fractionLength(0))) + "%",
-                          systemImage: "humidity")
+                    HStack(spacing: 2) {
+                        Image(systemName: "humidity")
+                        Text(humidity.formatted(.number.precision(.fractionLength(0))) + "%")
+                    }
                 }
             }
             .font(.caption)
+            .lineLimit(1)
+            .minimumScaleFactor(0.5)
             .opacity(0.85)
         }
         .foregroundStyle(.white)
@@ -146,4 +152,17 @@ struct SensorTile: View {
 #Preview {
     ContentView()
         .environment(SensorStore())
+}
+
+#Preview("Tiles at iPhone width") {
+    let samples = [
+        SensorReading(id: UUID(), name: "Living Room", pm25: 4.2, co2: 512, temperature: 21.5, humidity: 45),
+        SensorReading(id: UUID(), name: "Bedroom Sensor", pm25: 38, co2: 645, temperature: 19.8, humidity: 52),
+        SensorReading(id: UUID(), name: "Attic Sensor", pm25: 6, co2: 1240, temperature: 27.3, humidity: 61),
+    ]
+    HStack(spacing: 12) {
+        ForEach(samples) { SensorTile(sensor: $0) }
+    }
+    .frame(width: 402)
+    .padding()
 }
