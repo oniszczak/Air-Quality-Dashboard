@@ -67,6 +67,14 @@ final class SensorStore: NSObject {
         }
     }
 
+    /// Rebuilds the sensor list from current HomeKit data — picks up renamed,
+    /// added, and removed accessories — and re-reads all values. Called when
+    /// the app returns to the foreground.
+    func reloadFromHomeKit() {
+        guard hasLoadedHomes else { return }
+        rebuildSensorList()
+    }
+
     /// Fallback for bridges that don't push characteristic updates reliably.
     func refreshAll() {
         for characteristic in trackedCharacteristics.values.joined() {
@@ -89,6 +97,14 @@ final class SensorStore: NSObject {
         trackedCharacteristics = [:]
 
         for accessory in home.accessories {
+            let name = Self.displayName(for: accessory)
+
+            // Duplicated accessories are marked with a trailing "2" in the
+            // Home app; skip them.
+            if name.trimmingCharacters(in: .whitespaces).hasSuffix("2") {
+                continue
+            }
+
             let characteristics = accessory.services
                 .flatMap { $0.characteristics }
                 .filter { Self.trackedTypes.contains($0.characteristicType) }
@@ -97,7 +113,7 @@ final class SensorStore: NSObject {
             accessory.delegate = self
             trackedCharacteristics[accessory.uniqueIdentifier] = characteristics
 
-            var reading = SensorReading(id: accessory.uniqueIdentifier, name: accessory.name)
+            var reading = SensorReading(id: accessory.uniqueIdentifier, name: name)
             reading.isReachable = accessory.isReachable
             for characteristic in characteristics {
                 apply(characteristic.value, of: characteristic.characteristicType, to: &reading)
@@ -110,6 +126,12 @@ final class SensorStore: NSObject {
 
         sensors = readings.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         statusMessage = sensors.isEmpty ? "No air quality sensors found in “\(home.name)”." : nil
+    }
+
+    /// The name shown in the Home app. Renaming there changes the primary
+    /// service's name, not HMAccessory.name (which keeps its pairing name).
+    private static func displayName(for accessory: HMAccessory) -> String {
+        accessory.services.first(where: { $0.isPrimaryService })?.name ?? accessory.name
     }
 
     private func readCharacteristic(_ characteristic: HMCharacteristic, attempt: Int = 0) {
@@ -171,6 +193,14 @@ extension SensorStore: HMHomeManagerDelegate {
 extension SensorStore: HMAccessoryDelegate {
     func accessory(_ accessory: HMAccessory, service: HMService, didUpdateValueFor characteristic: HMCharacteristic) {
         updateReading(for: accessory, from: characteristic)
+    }
+
+    func accessoryDidUpdateName(_ accessory: HMAccessory) {
+        rebuildSensorList()
+    }
+
+    func accessory(_ accessory: HMAccessory, didUpdateNameFor service: HMService) {
+        rebuildSensorList()
     }
 
     func accessoryDidUpdateReachability(_ accessory: HMAccessory) {

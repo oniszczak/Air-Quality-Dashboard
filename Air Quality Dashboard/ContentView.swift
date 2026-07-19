@@ -9,6 +9,7 @@ import SwiftUI
 
 struct ContentView: View {
     @Environment(SensorStore.self) private var store
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         Group {
@@ -25,7 +26,7 @@ struct ContentView: View {
                 .padding()
             } else {
                 GeometryReader { proxy in
-                    let columnCount = proxy.size.width > proxy.size.height ? 6 : 4
+                    let columnCount = proxy.size.width > proxy.size.height ? 5 : 3
                     let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: columnCount)
                     ScrollView {
                         LazyVGrid(columns: columns, spacing: 12) {
@@ -40,6 +41,13 @@ struct ContentView: View {
         }
         .onAppear {
             store.start()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // Resuming from the background isn't a fresh launch, so re-sync
+            // names and values with HomeKit whenever we come to the front.
+            if phase == .active {
+                store.reloadFromHomeKit()
+            }
         }
         .task {
             // Periodic re-read as a safety net alongside HomeKit's pushed updates.
