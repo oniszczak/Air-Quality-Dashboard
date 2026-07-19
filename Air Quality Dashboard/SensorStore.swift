@@ -1,0 +1,186 @@
+//
+//  SensorStore.swift
+//  Air Quality Dashboard
+//
+//  Created by ALEKSANDER ONISZCZAK on 2026-07-18.
+//
+
+import Foundation
+import HomeKit
+import Observation
+
+/// The latest readings from one HomeKit accessory.
+struct SensorReading: Identifiable {
+    let id: UUID
+    let name: String
+    var isReachable = true
+    var pm25: Double?
+    var co2: Double?
+    var temperature: Double?
+    var humidity: Double?
+}
+
+/// Discovers air quality sensors in the HomeKit home and keeps their
+/// readings up to date, both via pushed notifications and a periodic re-read.
+@Observable
+final class SensorStore: NSObject {
+    private(set) var sensors: [SensorReading] = []
+    private(set) var statusMessage: String? = "Connecting to HomeKit…"
+
+    @ObservationIgnored private var homeManager: HMHomeManager?
+    @ObservationIgnored private var trackedCharacteristics: [UUID: [HMCharacteristic]] = [:]
+
+    private static let trackedTypes: Set<String> = [
+        HMCharacteristicTypePM2_5Density,
+        HMCharacteristicTypeCarbonDioxideLevel,
+        HMCharacteristicTypeCurrentTemperature,
+        HMCharacteristicTypeCurrentRelativeHumidity,
+    ]
+
+    @ObservationIgnored private var hasLoadedHomes = false
+
+    /// Creating the HMHomeManager triggers the HomeKit permission prompt, so
+    /// this is deferred until the UI is on screen. Call it from onAppear, not
+    /// from a Task: HomeKit's initializer misbehaves in Swift Concurrency
+    /// contexts ("unsafeForcedSync" warnings).
+    func start() {
+        guard homeManager == nil else { return }
+        let manager = HMHomeManager()
+        manager.delegate = self
+        homeManager = manager
+        scheduleConnectionHint()
+    }
+
+    /// If HomeKit never delivers home data (e.g. Simulator, or no iCloud Home
+    /// sync on this machine), explain that instead of spinning forever.
+    private func scheduleConnectionHint() {
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            guard let self, !self.hasLoadedHomes else { return }
+            self.statusMessage = """
+            Still connecting to HomeKit…
+
+            The Simulator can't reach your home — run the app on a real device. \
+            On this device, make sure you're signed into iCloud and that Home \
+            is enabled in iCloud settings.
+            """
+        }
+    }
+
+    /// Fallback for bridges that don't push characteristic updates reliably.
+    func refreshAll() {
+        for characteristic in trackedCharacteristics.values.joined() {
+            readCharacteristic(characteristic)
+        }
+    }
+
+    private func rebuildSensorList() {
+        guard let manager = homeManager else { return }
+        guard let home = manager.homes.first else {
+            // HomeKit can deliver an empty list while iCloud data is still
+            // syncing, so don't treat this as final (hasLoadedHomes stays false).
+            sensors = []
+            statusMessage = "No HomeKit home found. Add your sensors in the Home app first."
+            return
+        }
+        hasLoadedHomes = true
+
+        var readings: [SensorReading] = []
+        trackedCharacteristics = [:]
+
+        for accessory in home.accessories {
+            let characteristics = accessory.services
+                .flatMap { $0.characteristics }
+                .filter { Self.trackedTypes.contains($0.characteristicType) }
+            guard !characteristics.isEmpty else { continue }
+
+            accessory.delegate = self
+            trackedCharacteristics[accessory.uniqueIdentifier] = characteristics
+
+            var reading = SensorReading(id: accessory.uniqueIdentifier, name: accessory.name)
+            reading.isReachable = accessory.isReachable
+            for characteristic in characteristics {
+                apply(characteristic.value, of: characteristic.characteristicType, to: &reading)
+                // Ask HomeKit to push value changes to us in real time.
+                characteristic.enableNotification(true) { _ in }
+                readCharacteristic(characteristic)
+            }
+            readings.append(reading)
+        }
+
+        sensors = readings.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        statusMessage = sensors.isEmpty ? "No air quality sensors found in “\(home.name)”." : nil
+    }
+
+    private func readCharacteristic(_ characteristic: HMCharacteristic, attempt: Int = 0) {
+        guard let accessory = characteristic.service?.accessory else { return }
+        characteristic.readValue { [weak self] error in
+            guard let self else { return }
+            guard let error else {
+                self.updateReading(for: accessory, from: characteristic)
+                return
+            }
+            // Bridged sensors often time out when many reads arrive at once,
+            // so back off and retry a few times before giving up until the
+            // next periodic refresh.
+            if attempt < 3 {
+                Task {
+                    try? await Task.sleep(for: .seconds(Double(attempt + 1) * 2))
+                    self.readCharacteristic(characteristic, attempt: attempt + 1)
+                }
+            } else {
+                print("Read failed for \(accessory.name) – \(characteristic.localizedDescription): \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func updateReading(for accessory: HMAccessory, from characteristic: HMCharacteristic) {
+        guard let index = sensors.firstIndex(where: { $0.id == accessory.uniqueIdentifier }) else { return }
+        apply(characteristic.value, of: characteristic.characteristicType, to: &sensors[index])
+    }
+
+    private func apply(_ value: Any?, of characteristicType: String, to reading: inout SensorReading) {
+        guard let number = value as? NSNumber else { return }
+        switch characteristicType {
+        case HMCharacteristicTypePM2_5Density:
+            reading.pm25 = number.doubleValue
+        case HMCharacteristicTypeCarbonDioxideLevel:
+            reading.co2 = number.doubleValue
+        case HMCharacteristicTypeCurrentTemperature:
+            reading.temperature = number.doubleValue
+        case HMCharacteristicTypeCurrentRelativeHumidity:
+            reading.humidity = number.doubleValue
+        default:
+            break
+        }
+    }
+}
+
+extension SensorStore: HMHomeManagerDelegate {
+    func homeManagerDidUpdateHomes(_ manager: HMHomeManager) {
+        rebuildSensorList()
+    }
+
+    func homeManager(_ manager: HMHomeManager, didUpdate status: HMHomeManagerAuthorizationStatus) {
+        if status.contains(.determined) && !status.contains(.authorized) {
+            statusMessage = "HomeKit access was denied. Allow it for this app in Settings → Privacy & Security → HomeKit."
+        }
+    }
+}
+
+extension SensorStore: HMAccessoryDelegate {
+    func accessory(_ accessory: HMAccessory, service: HMService, didUpdateValueFor characteristic: HMCharacteristic) {
+        updateReading(for: accessory, from: characteristic)
+    }
+
+    func accessoryDidUpdateReachability(_ accessory: HMAccessory) {
+        guard let index = sensors.firstIndex(where: { $0.id == accessory.uniqueIdentifier }) else { return }
+        sensors[index].isReachable = accessory.isReachable
+        // Re-read everything for an accessory that just came back online.
+        if accessory.isReachable {
+            for characteristic in trackedCharacteristics[accessory.uniqueIdentifier] ?? [] {
+                readCharacteristic(characteristic)
+            }
+        }
+    }
+}

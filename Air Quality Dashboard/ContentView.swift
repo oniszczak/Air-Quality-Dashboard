@@ -6,75 +6,136 @@
 //
 
 import SwiftUI
-import SwiftData
 
 struct ContentView: View {
-    @Environment(\.modelContext) private var modelContext
-    @Query private var items: [Item]
+    @Environment(SensorStore.self) private var store
 
     var body: some View {
-        NavigationViewWrapper {
-            List {
-                ForEach(items) { item in
-                    NavigationLink {
-                        Text("Item at \(item.timestamp, format: Date.FormatStyle(date: .numeric, time: .standard))")
-                    } label: {
-                        Text(item.timestamp, format: Date.FormatStyle(date: .numeric, time: .standard))
-                    }
+        Group {
+            if let message = store.statusMessage {
+                VStack(spacing: 16) {
+                    Image(systemName: "aqi.medium")
+                        .font(.largeTitle)
+                        .foregroundStyle(.secondary)
+                    Text(message)
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
                 }
-                .onDelete(perform: deleteItems)
-            }
-#if os(macOS)
-            .navigationSplitViewColumnWidth(min: 180, ideal: 200)
-#endif
-            .toolbar {
-#if os(iOS)
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    EditButton()
-                }
-#endif
-                ToolbarItem {
-                    Button(action: addItem) {
-                        Label("Add Item", systemImage: "plus")
+                .padding()
+            } else {
+                GeometryReader { proxy in
+                    let columnCount = proxy.size.width > proxy.size.height ? 6 : 4
+                    let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: columnCount)
+                    ScrollView {
+                        LazyVGrid(columns: columns, spacing: 12) {
+                            ForEach(store.sensors) { sensor in
+                                SensorTile(sensor: sensor)
+                            }
+                        }
+                        .padding()
                     }
                 }
             }
         }
-    }
-
-    private func addItem() {
-        withAnimation {
-            let newItem = Item(timestamp: Date())
-            modelContext.insert(newItem)
+        .onAppear {
+            store.start()
         }
-    }
-
-    private func deleteItems(offsets: IndexSet) {
-        withAnimation {
-            for index in offsets {
-                modelContext.delete(items[index])
+        .task {
+            // Periodic re-read as a safety net alongside HomeKit's pushed updates.
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                store.refreshAll()
             }
         }
     }
 }
 
-fileprivate struct NavigationViewWrapper<Content: View>: View {
-    let content: () -> Content
+struct SensorTile: View {
+    let sensor: SensorReading
 
     var body: some View {
-#if os(macOS)
-        NavigationSplitView {
-            content()
-        } detail: {
-            Text("Select an item")
+        if shouldCycle {
+            // PM2.5 elevated and CO2 high: alternate the two warning colors.
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                let showPMColor = Int(context.date.timeIntervalSinceReferenceDate) % 2 == 0
+                content(background: showPMColor ? pm25Color : .gray)
+            }
+        } else {
+            content(background: steadyColor)
         }
-#else
-        content()
-#endif
+    }
+
+    private var co2IsHigh: Bool { (sensor.co2 ?? 0) > 800 }
+    private var pm25IsElevated: Bool { (sensor.pm25 ?? 0) > 15 }
+    private var shouldCycle: Bool { pm25IsElevated && co2IsHigh }
+
+    private var pm25Color: Color {
+        guard let pm25 = sensor.pm25 else { return Color.gray.opacity(0.5) }
+        if pm25 <= 15 { return .green }
+        if pm25 < 100 { return .orange }
+        return .red
+    }
+
+    private var steadyColor: Color {
+        co2IsHigh ? .gray : pm25Color
+    }
+
+    private func content(background: Color) -> some View {
+        VStack(spacing: 4) {
+            HStack(spacing: 4) {
+                if !sensor.isReachable {
+                    Image(systemName: "wifi.slash")
+                        .font(.caption)
+                }
+                Text(sensor.name)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+            }
+
+            Spacer(minLength: 0)
+
+            readingRow(value: sensor.pm25, fractionDigits: 1, label: "PM2.5")
+            readingRow(value: sensor.co2, fractionDigits: 0, label: "CO₂ ppm")
+
+            Spacer(minLength: 0)
+
+            HStack(spacing: 12) {
+                if let temperature = sensor.temperature {
+                    Label(temperature.formatted(.number.precision(.fractionLength(1))) + "°",
+                          systemImage: "thermometer.medium")
+                }
+                if let humidity = sensor.humidity {
+                    Label(humidity.formatted(.number.precision(.fractionLength(0))) + "%",
+                          systemImage: "humidity")
+                }
+            }
+            .font(.caption)
+            .opacity(0.85)
+        }
+        .foregroundStyle(.white)
+        .padding(10)
+        .frame(maxWidth: .infinity)
+        .aspectRatio(1, contentMode: .fit)
+        .background(RoundedRectangle(cornerRadius: 16).fill(background))
+        .opacity(sensor.isReachable ? 1 : 0.6)
+    }
+
+    private func readingRow(value: Double?, fractionDigits: Int, label: String) -> some View {
+        VStack(spacing: 0) {
+            Text(value.map { $0.formatted(.number.precision(.fractionLength(fractionDigits))) } ?? "—")
+                .font(.system(.title, design: .rounded, weight: .bold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+            Text(label)
+                .font(.caption2)
+                .opacity(0.85)
+        }
     }
 }
 
 #Preview {
     ContentView()
-        .modelContainer(for: Item.self, inMemory: true)
+        .environment(SensorStore())
 }
