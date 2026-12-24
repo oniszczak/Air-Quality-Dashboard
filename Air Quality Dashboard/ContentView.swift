@@ -26,19 +26,17 @@ struct ContentView: View {
                 .padding()
             } else {
                 GeometryReader { proxy in
-                    let columnCount = proxy.size.width > proxy.size.height ? 5 : 3
-                    let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: columnCount)
-                    ScrollView {
-                        LazyVGrid(columns: columns, spacing: 12) {
-                            ForEach(store.sensors) { sensor in
-                                SensorTile(sensor: sensor)
-                            }
-                        }
-                        .padding()
-                    }
+                    grid(in: proxy.size)
                 }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(
+            LinearGradient(colors: [Color(red: 0.06, green: 0.08, blue: 0.14), .black],
+                           startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea()
+        )
+        .preferredColorScheme(.dark)
         .onAppear {
             store.start()
         }
@@ -57,94 +55,25 @@ struct ContentView: View {
             }
         }
     }
-}
 
-struct SensorTile: View {
-    let sensor: SensorReading
-
-    var body: some View {
-        if shouldCycle {
-            // PM2.5 elevated and CO2 high: alternate the two warning colors.
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                let showPMColor = Int(context.date.timeIntervalSinceReferenceDate) % 2 == 0
-                content(background: showPMColor ? pm25Color : .gray)
-            }
-        } else {
-            content(background: steadyColor)
-        }
-    }
-
-    private var co2IsHigh: Bool { (sensor.co2 ?? 0) > 800 }
-    private var pm25IsElevated: Bool { (sensor.pm25 ?? 0) > 15 }
-    private var shouldCycle: Bool { pm25IsElevated && co2IsHigh }
-
-    private var pm25Color: Color {
-        guard let pm25 = sensor.pm25 else { return Color.gray.opacity(0.5) }
-        if pm25 <= 15 { return .green }
-        if pm25 < 100 { return .orange }
-        return .red
-    }
-
-    private var steadyColor: Color {
-        co2IsHigh ? .gray : pm25Color
-    }
-
-    private func content(background: Color) -> some View {
-        VStack(spacing: 4) {
-            HStack(spacing: 4) {
-                if !sensor.isReachable {
-                    Image(systemName: "wifi.slash")
-                        .font(.caption)
-                }
-                Text(sensor.name)
-                    .font(.headline)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.5)
-            }
-
-            Spacer(minLength: 0)
-
-            readingRow(value: sensor.pm25, fractionDigits: 1, label: "PM2.5")
-            readingRow(value: sensor.co2, fractionDigits: 0, label: "CO₂ ppm")
-
-            Spacer(minLength: 0)
-
-            HStack(spacing: 8) {
-                if let temperature = sensor.temperature {
-                    HStack(spacing: 2) {
-                        Image(systemName: "thermometer.medium")
-                        Text(temperature.formatted(.number.precision(.fractionLength(1))) + "°")
-                    }
-                }
-                if let humidity = sensor.humidity {
-                    HStack(spacing: 2) {
-                        Image(systemName: "humidity")
-                        Text(humidity.formatted(.number.precision(.fractionLength(0))) + "%")
-                    }
+    /// Sizes the tiles to fill the screen, scrolling only if they'd get too small.
+    private func grid(in size: CGSize) -> some View {
+        let spacing: CGFloat = size.width < 500 || size.height < 500 ? 10 : 16
+        let columnCount = size.width > size.height ? 5 : 3
+        let rowCount = max(1, (store.sensors.count + columnCount - 1) / columnCount)
+        let width = max(1, (size.width - spacing * CGFloat(columnCount + 1)) / CGFloat(columnCount))
+        let height = (size.height - spacing * CGFloat(rowCount + 1)) / CGFloat(rowCount)
+        let minHeight = min(190, max(width * 1.1, 165))
+        let tileSize = CGSize(width: width, height: min(max(height, minHeight), width * 1.7))
+        let columns = Array(repeating: GridItem(.fixed(width), spacing: spacing), count: columnCount)
+        return ScrollView {
+            LazyVGrid(columns: columns, spacing: spacing) {
+                ForEach(store.sensors) { sensor in
+                    SensorTile(sensor: sensor, trends: store.trends, size: tileSize)
                 }
             }
-            .font(.caption)
-            .lineLimit(1)
-            .minimumScaleFactor(0.5)
-            .opacity(0.85)
-        }
-        .foregroundStyle(.white)
-        .padding(10)
-        .frame(maxWidth: .infinity)
-        .aspectRatio(1, contentMode: .fit)
-        .background(RoundedRectangle(cornerRadius: 16).fill(background))
-        .opacity(sensor.isReachable ? 1 : 0.6)
-    }
-
-    private func readingRow(value: Double?, fractionDigits: Int, label: String) -> some View {
-        VStack(spacing: 0) {
-            Text(value.map { $0.formatted(.number.precision(.fractionLength(fractionDigits))) } ?? "—")
-                .font(.system(.title, design: .rounded, weight: .bold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.5)
-            Text(label)
-                .font(.caption2)
-                .opacity(0.85)
+            .padding(.vertical, spacing)
+            .frame(maxWidth: .infinity, minHeight: size.height)
         }
     }
 }
@@ -161,7 +90,7 @@ struct SensorTile: View {
         SensorReading(id: UUID(), name: "Attic Sensor", pm25: 6, co2: 1240, temperature: 27.3, humidity: 61),
     ]
     HStack(spacing: 12) {
-        ForEach(samples) { SensorTile(sensor: $0) }
+        ForEach(samples) { SensorTile(sensor: $0, trends: SensorTrends(), size: CGSize(width: 120, height: 180)) }
     }
     .frame(width: 402)
     .padding()

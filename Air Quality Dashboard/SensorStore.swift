@@ -10,7 +10,7 @@ import HomeKit
 import Observation
 
 /// The latest readings from one HomeKit accessory.
-struct SensorReading: Identifiable {
+nonisolated struct SensorReading: Identifiable {
     let id: UUID
     let name: String
     var isReachable = true
@@ -25,6 +25,7 @@ struct SensorReading: Identifiable {
 @Observable
 final class SensorStore: NSObject {
     private(set) var sensors: [SensorReading] = []
+    private(set) var trends = SensorTrends.load()
     private(set) var statusMessage: String? = "Connecting to HomeKit…"
 
     @ObservationIgnored private var homeManager: HMHomeManager?
@@ -125,6 +126,7 @@ final class SensorStore: NSObject {
         }
 
         sensors = readings.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        recordTrends(of: sensors)
         statusMessage = sensors.isEmpty ? "No air quality sensors found in “\(home.name)”." : nil
     }
 
@@ -159,6 +161,12 @@ final class SensorStore: NSObject {
     private func updateReading(for accessory: HMAccessory, from characteristic: HMCharacteristic) {
         guard let index = sensors.firstIndex(where: { $0.id == accessory.uniqueIdentifier }) else { return }
         apply(characteristic.value, of: characteristic.characteristicType, to: &sensors[index])
+        recordTrends(of: [sensors[index]])
+    }
+
+    private func recordTrends(of readings: [SensorReading]) {
+        trends.record(readings)
+        trends.save()
     }
 
     private func apply(_ value: Any?, of characteristicType: String, to reading: inout SensorReading) {
