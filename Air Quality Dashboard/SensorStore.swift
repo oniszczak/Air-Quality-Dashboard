@@ -114,7 +114,7 @@ final class SensorStore: NSObject {
             accessory.delegate = self
             trackedCharacteristics[accessory.uniqueIdentifier] = characteristics
 
-            var reading = SensorReading(id: accessory.uniqueIdentifier, name: name)
+            var reading = SensorReading(id: accessory.uniqueIdentifier, name: Self.shortened(name))
             reading.isReachable = accessory.isReachable
             for characteristic in characteristics {
                 apply(characteristic.value, of: characteristic.characteristicType, to: &reading)
@@ -134,6 +134,12 @@ final class SensorStore: NSObject {
     /// service's name, not HMAccessory.name (which keeps its pairing name).
     private static func displayName(for accessory: HMAccessory) -> String {
         accessory.services.first(where: { $0.isPrimaryService })?.name ?? accessory.name
+    }
+
+    /// Leaves out the word "Sensor", which every tile would otherwise repeat.
+    /// The names in the Home app stay as they are.
+    private static func shortened(_ name: String) -> String {
+        name.replacingOccurrences(of: #"\s+Sensor\b"#, with: "", options: [.regularExpression, .caseInsensitive])
     }
 
     private func readCharacteristic(_ characteristic: HMCharacteristic, attempt: Int = 0) {
